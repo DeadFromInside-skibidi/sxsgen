@@ -1,0 +1,19 @@
+name: Bug Report
+description: Report a .tlb parsing, PE .rsrc extraction, or SxS manifest issue
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: env
+    attributes:
+      label: Host OS & Python version
+      placeholder: "Windows 11, Python 3.12, sxsgen 0.1.0"
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Command & Error Output
+      render: text
+    validations:
+      required: true
