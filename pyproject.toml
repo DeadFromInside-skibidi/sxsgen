@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "sxsgen"
-version = "0.1.0"
+version = "0.2.0"
 description = "Pure-Python Windows Registry-Free COM & Side-by-Side (SxS) .manifest generator, PE .rsrc extractor, and MSFT TypeLib (.tlb) parser"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -28,6 +28,7 @@ dependencies = []
 
 [project.scripts]
 sxsgen = "sxsgen.__main__:main"
+sxsgen-gui = "sxsgen.gui:launch_gui"
 
 [tool.setuptools.packages.find]
 include = ["sxsgen*"]
