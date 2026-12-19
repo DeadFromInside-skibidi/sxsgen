@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import queue
+import re
 import threading
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
@@ -47,7 +48,17 @@ class SxsGenApp(ttk.Frame):
 
         ttk.Separator(self).pack(fill="x", pady=(6, 2))
         ttk.Label(self, textvariable=self.status_var, anchor="w").pack(fill="x")
-        self.after(80, self._drain)
+        self._after_id: Optional[str] = self.after(80, self._drain)
+        master.protocol("WM_DELETE_WINDOW", self._on_close)
+
+    def _on_close(self) -> None:
+        if self._after_id is not None:
+            try:
+                self.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        self.master.destroy()
 
     # ---- plumbing ------------------------------------------------------
     def _text_box(self, parent: tk.Widget, height: int = 15) -> tk.Text:
@@ -75,18 +86,18 @@ class SxsGenApp(ttk.Frame):
         if self._current_box is not None:
             self._write(self._current_box, text)
 
-    def _run(self, label: str, work: Callable[[str], None], on_error: bool = True) -> None:
+    def _run(self, label: str, work: Callable[[], None], on_error: bool = True) -> None:
         self.status_var.set(f"{label}…")
         self.update_idletasks()
 
         def runner() -> None:
             try:
-                work("")
+                work()
             except Exception as exc:  # noqa: BLE001 - shown to the user
                 msg = f"ERROR: {exc}"
-                self._queue.put(lambda: self.status_var.set(msg))
+                self._queue.put(lambda m=msg: self.status_var.set(m))
                 if on_error:
-                    self._queue.put(lambda: messagebox.showerror(label, msg))
+                    self._queue.put(lambda m=msg, lbl=label: messagebox.showerror(lbl, m, parent=self.master))
                 return
             self._queue.put(lambda: self.status_var.set("Ready"))
 
@@ -98,10 +109,10 @@ class SxsGenApp(ttk.Frame):
                 self._queue.get_nowait()()
         except queue.Empty:
             pass
-        self.after(80, self._drain)
+        self._after_id = self.after(80, self._drain)
 
     def _pick_file(self, var: tk.StringVar, title: str, patterns: str) -> None:
-        path = filedialog.askopenfilename(title=title, filetypes=[(title, patterns), ("All files", "*.*")])
+        path = filedialog.askopenfilename(parent=self.master, title=title, filetypes=[(title, patterns), ("All files", "*.*")])
         if path:
             var.set(path)
 
@@ -142,40 +153,44 @@ class SxsGenApp(ttk.Frame):
         return tab
 
     def _pick_out(self) -> None:
-        path = filedialog.asksaveasfilename(title="Save manifest", defaultextension=".manifest",
+        path = filedialog.asksaveasfilename(parent=self.master, title="Save manifest", defaultextension=".manifest",
                                             filetypes=[("SxS manifest", "*.manifest"), ("XML", "*.xml")])
         if path:
             self.out_var.set(path)
 
     def _scan(self) -> None:
-        self._current_box = self.tlb_box
+        target_box = self.tlb_box
+        path = self.tlb_var.get().strip()
+        current_dll = self.dll_var.get().strip()
 
-        def work(_: str) -> None:
+        def work() -> None:
             from .tlb import format_tlb_summary, load_typelib
 
-            path = self.tlb_var.get().strip()
             if not path:
                 raise ValueError("choose a .tlb or a DLL first")
             info = load_typelib(path)
-            if not self.dll_var.get().strip() and os.path.basename(path).lower().endswith((".dll", ".ocx", ".exe")):
+            if not current_dll and os.path.basename(path).lower().endswith((".dll", ".ocx", ".exe")):
                 base = os.path.basename(path)
-                self._queue.put(lambda: self.dll_var.set(base))
+                self._queue.put(lambda b=base: self.dll_var.set(b))
             text = "\n".join(format_tlb_summary(info))
-            self._queue.put(lambda: self._show(text))
+            self._queue.put(lambda t=text: self._write(target_box, t))
 
         self._run("Scanning", work)
 
     def _generate(self) -> None:
-        self._current_box = self.tlb_box
+        target_box = self.tlb_box
+        path = self.tlb_var.get().strip()
+        dll = self.dll_var.get().strip()
+        arch = self.arch_var.get() or "*"
+        threading_model = self.thread_var.get() or "Both"
+        out = self.out_var.get().strip()
 
-        def work(_: str) -> None:
+        def work() -> None:
             from .manifest import generate_component_manifest, verify_sxs_manifest
             from .tlb import load_typelib
 
-            path = self.tlb_var.get().strip()
             if not path:
                 raise ValueError("choose a .tlb or a DLL first")
-            dll = self.dll_var.get().strip()
             if not dll:
                 raise ValueError("set the DLL name that implements the typelib")
             info = load_typelib(path)
@@ -183,20 +198,19 @@ class SxsGenApp(ttk.Frame):
                 raise ValueError("this typelib declares no CoClasses, so a manifest would be empty")
             xml = generate_component_manifest(
                 dll, info,
-                processor_arch=self.arch_var.get() or "*",
-                threading_model=self.thread_var.get() or "Both",
+                processor_arch=arch,
+                threading_model=threading_model,
             )
             problems = verify_sxs_manifest(xml)
             if problems:
                 raise ValueError("; ".join(problems))
-            out = self.out_var.get().strip()
             if out:
                 with open(out, "w", encoding="utf-8", newline="\n") as fh:
                     fh.write(xml)
                 header = f"Written and verified -> {out}\n\n"
             else:
                 header = "Generated manifest (not saved yet):\n\n"
-            self._queue.put(lambda: self._show(header + xml))
+            self._queue.put(lambda t=header + xml: self._write(target_box, t))
 
         self._run("Generating", work)
 
@@ -218,12 +232,12 @@ class SxsGenApp(ttk.Frame):
         return tab
 
     def _list_res(self) -> None:
-        self._current_box = self.res_box
+        target_box = self.res_box
+        path = self.pe_var.get().strip()
 
-        def work(_: str) -> None:
+        def work() -> None:
             from .peres import parse_pe_resource_tree
 
-            path = self.pe_var.get().strip()
             if not path:
                 raise ValueError("choose a PE file first")
             with open(path, "rb") as fh:
@@ -234,22 +248,21 @@ class SxsGenApp(ttk.Frame):
             if not entries:
                 lines.append("  (no resources)")
             text = "\n".join(lines)
-            self._queue.put(lambda: self._show(text))
+            self._queue.put(lambda t=text: self._write(target_box, t))
 
         self._run("Reading resources", work)
 
     def _extract(self) -> None:
-        self._current_box = self.res_box
-
+        target_box = self.res_box
         path = self.pe_var.get().strip()
         if not path:
-            messagebox.showwarning("Extract", "choose a PE file first")
+            messagebox.showwarning("Extract", "choose a PE file first", parent=self.master)
             return
-        out = filedialog.askdirectory(title="Extract resources into")  # main thread
+        out = filedialog.askdirectory(parent=self.master, title="Extract resources into")  # main thread
         if not out:
             return
 
-        def work(_: str) -> None:
+        def work() -> None:
             from .peres import parse_pe_resource_tree
 
             with open(path, "rb") as fh:
@@ -259,12 +272,14 @@ class SxsGenApp(ttk.Frame):
                 if e.type_name != "RT_MANIFEST" and e.type_name.upper() != "TYPELIB":
                     continue
                 ext = ".xml" if e.type_name == "RT_MANIFEST" else ".tlb"
-                fn = f"{e.type_name.lower()}-{e.name_name}-{e.language}{ext}"
+                safe_type = re.sub(r'[<>:"/\\|?*]+', "_", e.type_name.lower())
+                safe_name = re.sub(r'[<>:"/\\|?*]+', "_", str(e.name_name))
+                fn = f"{safe_type}-{safe_name}-{e.language}{ext}"
                 with open(os.path.join(out, fn), "wb") as fh:
                     fh.write(e.data)
                 written.append(fn)
             text = f"Extracted {len(written)} resource(s) -> {out}\n" + "\n".join(f"  + {w}" for w in written)
-            self._queue.put(lambda: self._show(text))
+            self._queue.put(lambda t=text: self._write(target_box, t))
 
         self._run("Extracting", work)
 
@@ -280,19 +295,19 @@ class SxsGenApp(ttk.Frame):
         self.man_box = box
 
         def lint() -> None:
-            self._current_box = box
+            target_box = box
+            path = self.manifest_var.get().strip()
 
-            def work(_: str) -> None:
+            def work() -> None:
                 from .inspector import verify_target
                 from .manifest import manifest_summary
 
-                path = self.manifest_var.get().strip()
                 if not path:
                     raise ValueError("choose a manifest first")
                 res = verify_target(path)
                 with open(path, "rb") as fh:
                     raw = fh.read()
-                text = raw.decode("utf-8", "replace")
+                text = raw.decode("utf-8-sig", "replace")
                 lines = []
                 try:
                     summary = manifest_summary(text)
@@ -311,7 +326,7 @@ class SxsGenApp(ttk.Frame):
                 else:
                     lines.append("SxS OK")
                 result = "\n".join(lines)
-                self._queue.put(lambda: self._show(result))
+                self._queue.put(lambda t=result: self._write(target_box, t))
 
             self._run("Linting", work, on_error=False)
 
